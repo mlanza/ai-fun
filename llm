@@ -1,0 +1,156 @@
+#!/usr/bin/env deno run --allow-net --allow-env
+
+import { Command } from "https://deno.land/x/cliffy@v1.0.0-rc.4/command/mod.ts";
+import { Table } from "https://deno.land/x/cliffy@v1.0.0-rc.4/table/mod.ts";
+
+const apiKey = Deno.env.get("OPENROUTER_API_KEY");
+if (!apiKey) {
+  console.error("Set OPENROUTER_API_KEY in your environment.");
+  Deno.exit(1);
+}
+
+const modelIndex = [
+  { shorthand: "g35", fullName: "openai/gpt-3.5-turbo", free: false, deterministic: true },
+  { shorthand: "g4", fullName: "openai/gpt-4-turbo", free: false, deterministic: null },
+  { shorthand: "g5", fullName: "openai/gpt-5-pro", free: false, deterministic: null },
+  { shorthand: "gem", fullName: "google/gemini-2.5-flash-preview-09-2025", free: false, deterministic: null },
+  { shorthand: "mis", fullName: "mistralai/mistral-7b-instruct:free", free: true, deterministic: true },
+  { shorthand: "cla", fullName: "anthropic/claude-3-haiku", free: false, deterministic: false },
+  { shorthand: "ll3", fullName: "meta-llama/llama-3-8b-instruct:free", free: true, deterministic: null },
+  { shorthand: "mimo", fullName: "xiaomi/mimo-v2-flash:free", free: true, deterministic: false },
+  { shorthand: "dev", fullName: "mistralai/devstral-2512:free", free: true, deterministic: false },
+  { shorthand: "kat", fullName: "kwaipilot/kat-coder-pro:free", free: true, deterministic: null },
+  { shorthand: "r1t2", fullName: "tngtech/deepseek-r1t2-chimera:free", free: true, deterministic: null },
+  { shorthand: "nex", fullName: "nex-agi/deepseek-v3.1-nex-n1:free", free: true, deterministic: false },
+  { shorthand: "nemo", fullName: "nvidia/nemotron-3-nano-30b-a3b:free", free: true, deterministic: null },
+  { shorthand: "r1t", fullName: "tngtech/deepseek-r1t-chimera:free", free: true, deterministic: null },
+  { shorthand: "glm", fullName: "z-ai/glm-4.5-air:free", free: true, deterministic: null },
+  { shorthand: "vl", fullName: "nvidia/nemotron-nano-12b-v2-vl:free", free: true, deterministic: null },
+  { shorthand: "tng", fullName: "tngtech/tng-r1t-chimera:free", free: true, deterministic: null },
+  { shorthand: "qwen", fullName: "qwen/qwen3-coder:free", free: true, deterministic: null },
+  { shorthand: "olmo", fullName: "allenai/olmo-3.1-32b-think:free", free: true, deterministic: null },
+  { shorthand: "r1", fullName: "deepseek/deepseek-r1-0528:free", free: true, deterministic: false },
+  { shorthand: "gptoss", fullName: "openai/gpt-oss-20b:free", free: true, deterministic: null },
+  { shorthand: "gemma", fullName: "google/gemma-3-27b-it:free", free: true, deterministic: null },
+  { shorthand: "llama", fullName: "meta-llama/llama-3.3-70b-instruct:free", free: true, deterministic: null }
+];
+
+const modelLookup = {};
+for (const model of modelIndex) {
+  modelLookup[model.shorthand] = model.fullName;
+  // Also map the old @ prefixed names for backward compatibility
+  if (model.free) {
+    modelLookup[`@${model.shorthand}`] = model.fullName;
+  }
+}
+
+function getModel(modelKey) {
+  return modelLookup[modelKey] || modelKey;
+}
+
+async function callLLM(options) {
+  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: getModel(options.model),
+      seed: options.seed,
+      temperature: options.temperature,
+      top_p: options.topP,
+      messages: [{ role: options.role, content: options.prompt }],
+    }),
+  });
+
+  const data = await res.json();
+  return data;
+}
+
+await new Command()
+  .name("llm")
+  .description("CLI for interacting with language models")
+  .command("prompt <prompt>")
+  .description("Send a prompt to a language model")
+  .option("-m, --model <model>", "Model to use (default: g35)", { default: "g35" })
+  .option("-r, --role <role>", "Role for the message", { default: "user" })
+  .option("-s, --seed <seed>", "Seed for reproducibility", { default: "random" })
+  .option("-t, --temperature <temp>", "Temperature (0-2)", { default: "0.7" })
+  .option("--top-p <topP>", "Top P value (0-1)", { default: "0.9" })
+  .option("-d, --deterministic", "Use deterministic settings (low randomness)")
+  .option("-c, --creative", "Use creative settings (high randomness)")
+  .option("-v, --verbose", "Show settings table before response")
+  .action(async (options, prompt) => {
+    let parsedOptions = {
+      ...options,
+      prompt,
+      seed: options.seed === "random" ? Math.floor(Math.random() * 1000000) : parseInt(options.seed),
+      temperature: parseFloat(options.temperature),
+      topP: parseFloat(options.topP)
+    };
+
+    if (options.deterministic && options.creative) {
+      console.error("Cannot use both --deterministic and --creative options");
+      Deno.exit(1);
+    }
+
+    if (options.deterministic) {
+      parsedOptions = {
+        ...parsedOptions,
+        seed: 42,
+        temperature: 0,
+        topP: 1
+      };
+    }
+
+    if (options.creative) {
+      parsedOptions = {
+        ...parsedOptions,
+        seed: Math.floor(Math.random() * 1000000),
+        temperature: 1.5,
+        topP: 0.9
+      };
+    }
+
+    if (options.verbose) {
+      const settingsTable = new Table()
+        .header(["Setting", "Value"])
+        .body([
+          ["Model", getModel(parsedOptions.model)],
+          ["Role", parsedOptions.role],
+          ["Seed", parsedOptions.seed],
+          ["Temperature", parsedOptions.temperature],
+          ["Top P", parsedOptions.topP]
+        ])
+        .border(true);
+      settingsTable.render();
+      console.log(); // Add blank line after table
+    }
+
+    const data = await callLLM(parsedOptions);
+
+    if (data.choices && data.choices[0]?.message?.content) {
+      console.log(data.choices[0].message.content);
+    } else {
+      console.error("Error:", data);
+      Deno.exit(1);
+    }
+  })
+  .command("models")
+  .description("List available model shortcuts")
+  .action(() => {
+    const tableData = modelIndex.map(model => ({
+      "Shorthand": model.shorthand,
+      "Model": model.fullName,
+      "Free": model.free ? "✓" : (model.free === false ? "✗" : "?"),
+      "Deterministic": model.deterministic ? "✓" : (model.deterministic === false ? "✗" : "?")
+    }));
+
+    new Table()
+      .header(["Shorthand", "Model", "Free", "Deterministic"])
+      .body(tableData.map(row => [row.Shorthand, row.Model, row.Free, row.Deterministic]))
+      .border(true)
+      .render();
+  })
+  .parse();
